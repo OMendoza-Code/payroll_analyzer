@@ -1,9 +1,8 @@
 import json
 import boto3
-import PyPDF2
-from io import BytesIO
 
 s3_client = boto3.client('s3')
+bedrock_client = boto3.client('bedrock-runtime')
 
 def lambda_handler(event, context):
     """Process PDF from S3 bucket"""
@@ -16,14 +15,8 @@ def lambda_handler(event, context):
         response = s3_client.get_object(Bucket=bucket, Key=key)
         pdf_content = response['Body'].read()
         
-        # Extract text from PDF
-        pdf_reader = PyPDF2.PdfReader(BytesIO(pdf_content))
-        text = ""
-        for page in pdf_reader.pages:
-            text += page.extract_text()
-        
-        # Process the extracted text (add your payroll logic here)
-        result = process_payroll_data(text)
+        # Process PDF with Nova Lite
+        result = process_pdf_with_nova(pdf_content, key)
         
         return {
             'statusCode': 200,
@@ -31,7 +24,6 @@ def lambda_handler(event, context):
                 'message': 'PDF processed successfully',
                 'bucket': bucket,
                 'key': key,
-                'text_length': len(text),
                 'result': result
             })
         }
@@ -44,14 +36,53 @@ def lambda_handler(event, context):
             })
         }
 
-def process_payroll_data(text):
-    """Process extracted payroll text - implement your logic here"""
-    # Basic example - count lines and words
-    lines = text.split('\n')
-    words = text.split()
-    
-    return {
-        'lines_count': len(lines),
-        'words_count': len(words),
-        'preview': text[:200] + '...' if len(text) > 200 else text
-    }
+def process_pdf_with_nova(pdf_content, filename):
+    """Process PDF with Nova Lite using converse API"""
+    try:
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "document": {
+                            "format": "pdf",
+                            "name": filename,
+                            "source": {
+                                "bytes": pdf_content
+                            }
+                        }
+                    },
+                    {
+                        "text": "El documento contiene recibos de nómina, uno por página. Lee página por página y devuelve en formato JSON una lista con el nombre del trabajador y el total devengado de cada página: [{\"page\": 1, \"worker_name\": \"nombre\", \"total_earnings\": \"monto\"}]"
+                    }
+                ]
+            }
+        ]
+        
+        inf_params = {"maxTokens": 1000, "topP": 0.1, "temperature": 0.3}
+        
+        response = bedrock_client.converse(
+            modelId='us.amazon.nova-lite-v1:0',
+            messages=messages,
+            inferenceConfig=inf_params
+        )
+        
+        response_text = response['output']['message']['content'][0]['text']
+        
+        # Try to extract JSON from response
+        try:
+            payroll_data = json.loads(response_text)
+        except:
+            # If not valid JSON, return raw response
+            payroll_data = {"raw_response": response_text}
+        
+        return {
+            'status': 'success',
+            'payroll_records': payroll_data
+        }
+        
+    except Exception as e:
+        return {
+            'status': 'error',
+            'error': str(e)
+        }
